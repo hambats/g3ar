@@ -17,6 +17,13 @@ gives you buttons, a spotter map and a live view of what the pilot sees.
 > at your own risk. Fly where it is legal, keep line of sight or a spotter, and stay under your local
 > height limit.
 
+## Ready-built: G3AR Pro at g3ar.app
+
+This repo is the free, open-source version of G3AR, to build yourself (MIT). For a ready-built, signed app,
+see **[g3ar.app](https://g3ar.app)**: **G3AR Pro** is the supported version on a newer, faster engine, with
+gates, the lap timer, the centipede and Remote ID (drones nearby, from their broadcasts), and it runs signed
+add-ons. The same site sells two FPV drone games, Kill Chain: FPV and Asymmetric: FPV. This repo stays free.
+
 ## What you need
 
 - **DJI Goggles 3** on firmware 1300 or 1600. The SELinux step only accepts kernels it has verified.
