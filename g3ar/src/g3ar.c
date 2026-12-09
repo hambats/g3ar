@@ -9,6 +9,7 @@
  *   g3ar cmd size [m|+|-]                         set or cycle default gate size (4/6/8/10 m)
  *   g3ar cmd bugs [on|off]                        toggle, spawn or clear the centipede
  *   g3ar cmd race                                 reset the lap (keeps the best)
+ *   g3ar cmd home [on|off|set]                    toggle AR Home Point, or update Home to drone's spot
  *   g3ar cmd horizon [on|off]                     toggle the horizon line
  *   g3ar cmd beeps [on|off]                       toggle pass/lap/drop chirps
  *   g3ar cmd extend [secs]                        add session time (default 300 s)
@@ -20,6 +21,7 @@
  *         pointing (its pitch is the gimbal's, its roll follows the body), yaw with an arbitrary zero
  *   03/43 FC OSD general (10 Hz): lon, lat (double, rad), height (int16, 0.1 m above take-off),
  *         vgx vgy vgz (int16, 0.1 m/s), pitch roll yaw (int16, 0.1 deg, yaw = compass heading)
+ *   03/44 FC OSD home (2 Hz): lon, lat (double, rad) for the AR Home Point (falls back to take-off fix)
  *
  * The goggles' 5-way joystick and Back button drive an in-goggles menu (g3ar_keys.c): push Left to
  * open (grabbed via EVIOCGRAB only while open; DJI keeps normal controls whenever the menu is closed).
@@ -27,8 +29,9 @@
  * coordinates), so tools/g3ar_replay can play the flight back on the PC. A status file (status.txt,
  * twice a second) feeds the spotter map in the G3AR app.
  * Env: G3AR_BENCH=1 (indoors: made-up origin, bench_course.txt), G3AR_AUTODROP=<m>, G3AR_POSFILTER=0,
- * G3AR_BEEPS=0 (mute chirps), G3AR_HORIZON=0 (hide horizon), G3AR_KEYS=0 (disable 5-way reader),
- * G3AR_KEYMAP="up=...,down=...,left=...,right=...,ok=...,back=...", G3AR_COURSE=<file>.
+ * G3AR_BEEPS=0 (mute chirps), G3AR_HORIZON=0 (hide horizon), G3AR_HOME=0 (hide AR Home Point),
+ * G3AR_KEYS=0 (disable 5-way reader), G3AR_KEYMAP="up=...,down=...,left=...,right=...,ok=...,back=...",
+ * G3AR_COURSE=<file>.
  * Safety: never touches display port 7 and never stops a DJI service.
  */
 #include <errno.h>
@@ -117,6 +120,11 @@ static void tele_poll(int s) {
             memcpy(&lat, p + 8, 8);
             memcpy(v, p + 16, 14);
             core_fc(t, lat, lon, v);
+        } else if (set == 3 && id == 0x44 && len >= 16 && n >= 24 + 16) {
+            double lon, lat;
+            memcpy(&lon, p, 8);
+            memcpy(&lat, p + 8, 8);
+            core_home(t, lat, lon);
         }
     }
 }
@@ -179,6 +187,7 @@ int main(int argc, char **argv) {
     core_init(course, bench, posfilter, f, delay);
     if (getenv("G3AR_BEEPS")) g_beeps_on = atoi(getenv("G3AR_BEEPS")) != 0;
     if (getenv("G3AR_HORIZON")) g_horizon = atoi(getenv("G3AR_HORIZON")) != 0;
+    if (getenv("G3AR_HOME")) g_home_on = atoi(getenv("G3AR_HOME")) != 0;
     keys_init();
 
     duss_hal_obj_handle_t dev = 0;

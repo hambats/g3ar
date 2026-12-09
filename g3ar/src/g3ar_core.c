@@ -62,6 +62,7 @@ void (*core_beep)(int n);
 int g_fc_n, g_gim_n;
 int g_beeps_on = 1;
 int g_horizon = 1;
+int g_home_on = 1;
 double g_session_rem = -1.0;
 double g_extend_s = 0.0;
 int g_quit_req = 0;
@@ -81,6 +82,9 @@ static fsample g_fs[NS];
 static int g_qn, g_qhead, g_fn, g_fhead;
 static int g_have_origin, g_bench, g_posfilter = 1;
 static double g_lat0, g_lon0, g_coslat0 = 1;
+static double g_home_lat, g_home_lon;
+static int g_home_ok, g_home_from_fc, g_home_manual, g_home_pending_rec, g_home_rec_set;
+static float g_home_rec_n, g_home_rec_e;
 static int g_have_off, g_been_air;
 static float g_yaw_off;
 static int g_vchk_n;
@@ -170,6 +174,7 @@ void core_init(const char *course_path, int bench, int posfilter, float f, doubl
 }
 void core_set_origin(double lat0, double lon0) {
     g_lat0 = lat0, g_lon0 = lon0, g_coslat0 = cos(lat0), g_have_origin = 1;
+    if (!g_home_ok) g_home_lat = lat0, g_home_lon = lon0, g_home_ok = 1;
 }
 void core_add_gate_ned(float n, float e, float h, float hdg_deg, float size) {
     if (g_ng >= MAXG) return;
@@ -190,6 +195,33 @@ void core_gimbal(double t, const float q[4]) {
     if (g_rec) fprintf(g_rec, "G %.3f %.5f %.5f %.5f %.5f\n", t - g_rec_t0, q[0], q[1], q[2], q[3]);
 }
 
+void core_home(double t, double lat, double lon) {
+    if (g_bench || g_home_manual) return;
+    if (!isfinite(lat) || !isfinite(lon)) return;
+    if (fabs(lat) < 1e-6 && fabs(lon) < 1e-6) return; /* no home point recorded yet */
+    if (fabs(lat) > M_PI * 0.5 || fabs(lon) > M_PI) return;
+    if (g_have_origin) {
+        float p[3];
+        ned(lat, lon, 0.0f, p);
+        if (hypotf(p[0], p[1]) > 5000.0f) return; /* sanity guard against unexpected packet layout */
+        g_home_lat = lat, g_home_lon = lon, g_home_ok = 1, g_home_from_fc = 1;
+        if (!g_home_rec_set || hypotf(p[0] - g_home_rec_n, p[1] - g_home_rec_e) > 0.5f) {
+            g_home_rec_n = p[0], g_home_rec_e = p[1], g_home_rec_set = 1;
+            if (g_rec) fprintf(g_rec, "H %.3f %.2f %.2f\n", t - g_rec_t0, p[0], p[1]);
+            printf("home: FC home point N %.1f E %.1f m\n", p[0], p[1]);
+        }
+    } else {
+        g_home_lat = lat, g_home_lon = lon, g_home_ok = 1, g_home_from_fc = 1, g_home_pending_rec = 1;
+    }
+}
+
+void core_home_ned(double t, float n, float e) {
+    float c[3] = {n, e, 0.0f};
+    ned_to_ll(c, &g_home_lat, &g_home_lon);
+    g_home_ok = 1, g_home_from_fc = 1;
+    (void)t;
+}
+
 void core_fc(double t, double lat, double lon, const int16_t v[7]) {
     g_fc_n++;
     float hdg = v[6] / 10.0f * (float)M_PI / 180, pitch = v[4] / 10.0f, hnow = v[0] / 10.0f;
@@ -206,7 +238,22 @@ void core_fc(double t, double lat, double lon, const int16_t v[7]) {
                            v[1] / 10.0, v[2] / 10.0, v[3] / 10.0, v[6] / 10.0, pitch);
         return; /* no GPS fix */
     }
-    if (!g_have_origin) g_lat0 = lat, g_lon0 = lon, g_coslat0 = cos(lat), g_have_origin = 1;
+    if (!g_have_origin) {
+        g_lat0 = lat, g_lon0 = lon, g_coslat0 = cos(lat), g_have_origin = 1;
+        if (!g_home_ok) g_home_lat = lat, g_home_lon = lon, g_home_ok = 1;
+        else if (g_home_from_fc && g_home_pending_rec) {
+            float hp[3];
+            ned(g_home_lat, g_home_lon, 0.0f, hp);
+            if (hypotf(hp[0], hp[1]) > 5000.0f) {
+                g_home_lat = lat, g_home_lon = lon, g_home_from_fc = 0;
+            } else {
+                g_home_rec_n = hp[0], g_home_rec_e = hp[1], g_home_rec_set = 1;
+                if (g_rec) fprintf(g_rec, "H %.3f %.2f %.2f\n", t - g_rec_t0, hp[0], hp[1]);
+                printf("home: FC home point N %.1f E %.1f m\n", hp[0], hp[1]);
+            }
+            g_home_pending_rec = 0;
+        }
+    }
     if (g_gates_pending) { g_gates_pending = 0; rec_gates(); }
     g_fhead = (g_fhead + 1) % NS;
     fsample *f = &g_fs[g_fhead];
@@ -858,6 +905,72 @@ static void draw_bugs(void) {
     }
 }
 
+/* AR Home Point: replaces DJI's dji_arhome on plane 6 so the pilot keeps a 3D home marker in flight. */
+static void draw_home(void) {
+    if (!g_home_on || !g_home_ok || !g_have_origin) return;
+    float hc[3];
+    ned(g_home_lat, g_home_lon, 0.0f, hc);
+    float rel[3] = {hc[0] - g_pos[0], hc[1] - g_pos[1], hc[2] - g_pos[2]};
+    float hdist = sqrtf(rel[0] * rel[0] + rel[1] * rel[1]);
+    float dist = sqrtf(rel[0] * rel[0] + rel[1] * rel[1] + rel[2] * rel[2]);
+    uint32_t cyan = 0xE030E8FFu;
+
+    /* 1.5 m radius landing pad ring on the ground + centre cross when close */
+    if (dist < 300.0f) {
+        const int segs = 20;
+        int pu = 0, pv = 0, pok = 0;
+        int th = dist < 40.0f ? 4 : 3;
+        for (int i = 0; i <= segs; i++) {
+            float a = (float)i * 2.0f * (float)M_PI / segs;
+            float p[3] = {rel[0] + 1.5f * cosf(a), rel[1] + 1.5f * sinf(a), rel[2]};
+            int u, v, ok = project(p, &u, &v);
+            if (ok && pok) line(pu, pv, u, v, th, 0xB030E8FFu);
+            pu = u, pv = v, pok = ok;
+        }
+        if (dist < 80.0f) {
+            float a0[3] = {rel[0] - 0.6f, rel[1], rel[2]}, a1[3] = {rel[0] + 0.6f, rel[1], rel[2]};
+            float b0[3] = {rel[0], rel[1] - 0.6f, rel[2]}, b1[3] = {rel[0], rel[1] + 0.6f, rel[2]};
+            seg3(a0, a1, 3, 0x9030E8FFu);
+            seg3(b0, b1, 3, 0x9030E8FFu);
+        }
+    }
+
+    /* vertical pin from pad to floating H beacon (2.5 m above take-off elevation) */
+    float top[3] = {rel[0], rel[1], rel[2] - 2.5f};
+    if (dist < 400.0f) seg3(rel, top, 3, 0xA030E8FFu);
+
+    int u = 0, v = 0;
+    int in_fov = project(top, &u, &v);
+    if (in_fov && u > -40 && u < W + 40 && v > -40 && v < H + 40) {
+        int close = dist < 80.0f;
+        int r = close ? 26 : 22;
+        int sc = close ? 4 : 3;
+        disc(u, v, r + 3, cyan);
+        disc(u, v, r, 0xC8081C24u);
+        text(u - text_w(sc, "H") / 2, v - 7 * sc / 2, sc, 0xFFFFFFFFu, "H");
+        char ds[16];
+        if (hdist < 3.0f) snprintf(ds, sizeof(ds), "HOME");
+        else if (hdist >= 1000.0f) snprintf(ds, sizeof(ds), "%.1f KM", hdist / 1000.0f);
+        else snprintf(ds, sizeof(ds), "%d M", (int)lrintf(hdist));
+        text(u - text_w(3, ds) / 2, v - r - 29, 3, cyan, ds);
+    }
+
+    /* compact off-screen edge indicator when Home is out of view and > 15 m away */
+    if (hdist > 15.0f && !(in_fov && u > 80 && u < W - 80 && v > 80 && v < H - 80)) {
+        float b[3];
+        to_cam(top, b);
+        float a = (fabsf(b[1]) + fabsf(b[2]) < 1e-3f) ? (float)M_PI / 2 : atan2f(b[2], b[1]);
+        float ca = cosf(a), sa = sinf(a);
+        float tx = W / 2 + ca * 845, ty = H / 2 + sa * 440;
+        float bx = tx - ca * 28, by = ty - sa * 28, px = -sa * 16, py = ca * 16;
+        tri(tx, ty, bx + px, by + py, bx - px, by - py, cyan);
+        int hu = (int)lrintf(bx - ca * 22), hv = (int)lrintf(by - sa * 22);
+        disc(hu, hv, 18, cyan);
+        disc(hu, hv, 15, 0xC8081C24u);
+        text(hu - text_w(2, "H") / 2, hv - 7, 2, 0xFFFFFFFFu, "H");
+    }
+}
+
 /* ---------------- 5-way menu & settings ---------------- */
 enum { K_UP, K_DOWN, K_LEFT, K_RIGHT, K_OK, K_BACK, NKEY };
 static const char *const KEYN[NKEY] = {"up", "down", "left", "right", "ok", "back"};
@@ -873,6 +986,7 @@ enum {
     MI_BUGS,
     MI_RESET_LAP,
     MI_CLEAR,
+    MI_HOME,
     MI_HORIZON,
     MI_BEEPS,
     MI_EXTEND,
@@ -882,7 +996,8 @@ enum {
 };
 static const char *const MI_LABEL[MI_COUNT] = {
     "DROP HERE", "DROP 15 M", "UNDO GATE", "GATE SIZE", "BUGS",       "RESET LAP",
-    "CLEAR GATES", "HORIZON", "BEEPS",     "EXTEND +5M", "STOP AR",   "EXIT MENU",
+    "CLEAR GATES", "AR HOME", "HORIZON",   "BEEPS",     "EXTEND +5M", "STOP AR",
+    "EXIT MENU",
 };
 
 static int g_menu_open, g_menu_cur, g_menu_conf = -1;
@@ -899,6 +1014,7 @@ static void cfg_save(void) {
     if (!f) return;
     fprintf(f, "# g3ar settings\n");
     fprintf(f, "size %.0f\n", g_gate_size);
+    fprintf(f, "home %d\n", g_home_on);
     fprintf(f, "horizon %d\n", g_horizon);
     fprintf(f, "beeps %d\n", g_beeps_on);
     fprintf(f, "set menukey %s\n", KEYN[g_menukey]);
@@ -943,7 +1059,7 @@ static void menu_close(void) {
 }
 
 static int menu_is_value(int idx) {
-    return idx == MI_SIZE || idx == MI_HORIZON || idx == MI_BEEPS;
+    return idx == MI_SIZE || idx == MI_HOME || idx == MI_HORIZON || idx == MI_BEEPS;
 }
 static int menu_needs_confirm(int idx) {
     return idx == MI_CLEAR || idx == MI_STOP;
@@ -952,6 +1068,7 @@ static int menu_needs_confirm(int idx) {
 static void menu_change(double t, int dir) {
     g_menu_act_t = t;
     if (g_menu_cur == MI_SIZE) core_exec(t, dir < 0 ? "size -" : "size +");
+    else if (g_menu_cur == MI_HOME) core_exec(t, "home");
     else if (g_menu_cur == MI_HORIZON) core_exec(t, "horizon");
     else if (g_menu_cur == MI_BEEPS) core_exec(t, "beeps");
 }
@@ -1087,6 +1204,10 @@ static void menu_val(int idx, char *out, size_t n, uint32_t *col) {
         snprintf(out, n, "%s", g_cp_on ? "ON" : "OFF");
         *col = g_cp_on ? 0xFFF08020u : 0xFF809088u;
         break;
+    case MI_HOME:
+        snprintf(out, n, "%s", g_home_on ? "ON" : "OFF");
+        *col = g_home_on ? 0xFF30E8FFu : 0xFF809088u;
+        break;
     case MI_HORIZON:
         snprintf(out, n, "%s", g_horizon ? "ON" : "OFF");
         *col = g_horizon ? 0xFF40FF80u : 0xFF809088u;
@@ -1122,7 +1243,7 @@ static void menu_draw(double t) {
         }
         return;
     }
-    const int mx = 100, my = 180, mw = 620, rh = 46;
+    const int mx = 100, my = 160, mw = 620, rh = 46;
     /* header */
     rect(mx, my, mw, 48, 0xD00A1418u);
     box(mx, my, mw, 48, 2, 0xFF00C040u);
@@ -1249,6 +1370,31 @@ static void core_exec(double t, const char *m) {
         race_reset(0);
         printf("cmd race: lap reset\n");
         say(t, "READY");
+    } else if (!strncmp(m, "home", 4) && (!m[4] || m[4] == ' ')) {
+        const char *a = m + 4;
+        while (*a == ' ') a++;
+        if (!strncmp(a, "set", 3)) {
+            if (!g_pos_ok || !g_have_origin) {
+                printf("cmd home set: no GPS position yet\n");
+                say(t, "NO GPS");
+            } else {
+                ned_to_ll(g_pos, &g_home_lat, &g_home_lon);
+                g_home_ok = 1, g_home_manual = 1, g_home_on = 1;
+                if (g_rec) fprintf(g_rec, "H %.3f %.2f %.2f\n", t - g_rec_t0, g_pos[0], g_pos[1]);
+                printf("cmd home set: N %.1f E %.1f m\n", g_pos[0], g_pos[1]);
+                say(t, "HOME SET");
+                beep(1);
+            }
+        } else {
+            if (!strncmp(a, "on", 2) || a[0] == '1') g_home_on = 1;
+            else if (!strncmp(a, "off", 3) || a[0] == '0') g_home_on = 0;
+            else g_home_on = !g_home_on;
+            cfg_save();
+            if (!g_cfg_loading) {
+                printf("cmd home: %s\n", g_home_on ? "on" : "off");
+                say(t, g_home_on ? "HOME ON" : "HOME OFF");
+            }
+        }
     } else if (!strncmp(m, "horizon", 7) && (!m[7] || m[7] == ' ')) {
         const char *a = m + 7;
         while (*a == ' ') a++;
@@ -1379,6 +1525,7 @@ void core_frame(double t, uint32_t *px) {
     }
     int nd = -1;
     if (g_pos_ok) {
+        draw_home();
         draw_ghost(t);
         draw_gates(t, &nd);
         draw_bugs();
@@ -1407,6 +1554,11 @@ void core_status(double t) {
     float cam_hdg = atan2f(g_R[1][0], g_R[0][0]) * 180 / (float)M_PI;
     fprintf(f, "T %.1f\n", t - g_rec_t0);
     if (g_pos_ok) fprintf(f, "D %.1f %.1f %.1f %.0f\n", g_pos[0], g_pos[1], -g_pos[2], cam_hdg);
+    if (g_home_ok && g_have_origin) {
+        float hc[3];
+        ned(g_home_lat, g_home_lon, 0.0f, hc);
+        fprintf(f, "H %.1f %.1f %d\n", hc[0], hc[1], g_home_on);
+    }
     for (int i = 0; i < g_ng; i++) {
         float c[3];
         gate_c(i, c);

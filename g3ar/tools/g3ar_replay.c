@@ -124,6 +124,9 @@ int main(int argc, char **argv) {
                 v[3] = (int16_t)lrintf(vd * 10), v[4] = (int16_t)lrintf(pitch * 10), v[5] = 0, v[6] = (int16_t)lrintf(hdg * 10);
                 core_fc(te, 0, 0, v);
             }
+        } else if (!strcmp(tag, "H")) {
+            float hn, he;
+            if (sscanf(ev, "H %lf %f %f", &te, &hn, &he) == 3) core_home_ned(te, hn, he);
         } else if (!strcmp(tag, "M")) {
             char m[128];
             if (sscanf(ev, "M %lf %127[^\n]", &te, m) == 2) core_cmd(te, m);

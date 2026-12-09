@@ -11,9 +11,9 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Spotter map: a top-down view (north up) of g3ar's course, the drone and the centipede, drawn from
+ * Spotter map: a top-down view (north up) of g3ar's course, home point, drone and centipede, drawn from
  * the goggles' /data/local/tmp/g3ar/status.txt (metres from the first GPS fix, never coordinates):
- *   T secs | D n e up hdg | G num n e up hdg isNext size | S n e up | L laps lapSecs best last bugsLeft
+ *   T secs | D n e up hdg | H n e on | G num n e up hdg isNext size | S n e up | L laps lapSecs best last bugsLeft
  */
 public class SpotterView extends View {
     private static final class Gate { int num; float n, e, h, hdg, half = 2; boolean next; }
@@ -44,6 +44,7 @@ public class SpotterView extends View {
         super.onDraw(cv);
         float w = getWidth(), h = getHeight();
         float[] drone = null;
+        float[] home = null;
         List<Gate> gates = new ArrayList<>();
         List<float[]> segs = new ArrayList<>();
         float[] lap = null;
@@ -52,6 +53,7 @@ public class SpotterView extends View {
             try {
                 switch (f[0]) {
                     case "D": drone = new float[] {Float.parseFloat(f[1]), Float.parseFloat(f[2]), Float.parseFloat(f[3]), Float.parseFloat(f[4])}; break;
+                    case "H": home = new float[] {Float.parseFloat(f[1]), Float.parseFloat(f[2])}; break;
                     case "G": {
                         Gate g = new Gate();
                         g.num = Integer.parseInt(f[1]);
@@ -72,6 +74,7 @@ public class SpotterView extends View {
         float minN = Float.MAX_VALUE, maxN = -Float.MAX_VALUE, minE = Float.MAX_VALUE, maxE = -Float.MAX_VALUE;
         List<float[]> pts = new ArrayList<>(segs);
         if (drone != null) pts.add(drone);
+        if (home != null) pts.add(home);
         for (Gate g : gates) pts.add(new float[] {g.n, g.e});
         for (float[] q : pts) { minN = Math.min(minN, q[0]); maxN = Math.max(maxN, q[0]); minE = Math.min(minE, q[1]); maxE = Math.max(maxE, q[1]); }
         if (pts.isEmpty()) { minN = minE = -20; maxN = maxE = 20; }
@@ -103,6 +106,23 @@ public class SpotterView extends View {
             p.setStyle(Paint.Style.FILL);
             p.setColor(Color.WHITE);
             cv.drawText(g.num + "  " + Math.round(g.h * 3.28084f) + " ft", x + 14, y - 14, p);
+        }
+        // home point (H marker)
+        if (home != null) {
+            float hx = ox + (home[1] - ce) * s, hy = oy - (home[0] - cn) * s;
+            p.setStyle(Paint.Style.FILL);
+            p.setColor(Color.rgb(10, 32, 42));
+            cv.drawCircle(hx, hy, 18, p);
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeWidth(3);
+            p.setColor(Color.rgb(48, 232, 255));
+            cv.drawCircle(hx, hy, 18, p);
+            p.setStyle(Paint.Style.FILL);
+            p.setColor(Color.WHITE);
+            p.setTextSize(24);
+            p.setTextAlign(Paint.Align.CENTER);
+            cv.drawText("H", hx, hy + 8, p);
+            p.setTextAlign(Paint.Align.LEFT);
         }
         // centipede
         p.setStyle(Paint.Style.FILL);

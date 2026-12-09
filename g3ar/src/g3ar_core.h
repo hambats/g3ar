@@ -18,7 +18,9 @@ void core_add_gate_ned(float n, float e, float h, float hdg_deg, float size_m); 
 /* inputs */
 void core_gimbal(double t, const float q[4]);
 void core_fc(double t, double lat, double lon, const int16_t v[7]); /* 03/43: h vn ve vd pitch roll yaw */
-void core_cmd(double t, const char *m); /* drop | undo | clear | size | bugs | race | horizon | beeps | extend | stop | menu | key | set */
+void core_home(double t, double lat, double lon);                  /* 03/44: FC home point (rad) */
+void core_home_ned(double t, float n, float e);                    /* replay: recorded home point (m) */
+void core_cmd(double t, const char *m); /* drop | undo | clear | size | bugs | race | home | horizon | beeps | extend | stop | menu | key | set */
 
 /* outputs */
 void core_frame(double t, uint32_t *px); /* draw one frame (and run passes, laps, centipede, menu) */
@@ -34,6 +36,7 @@ extern int g_fc_n, g_gim_n;
 extern int g_testpat;              /* draw a fixed test card instead of the AR */
 extern int g_beeps_on;             /* 1 = pass/lap/drop chirps enabled (toggleable at runtime) */
 extern int g_horizon;              /* 1 = draw horizon line (toggleable at runtime) */
+extern int g_home_on;              /* 1 = draw AR Home Point replacing dji_arhome (default 1) */
 extern double g_session_rem;       /* remaining session seconds (< 0 when unset, e.g. replay) */
 extern double g_extend_s;          /* extra seconds requested via extend command */
 extern int g_quit_req;             /* set to 1 by stop command / menu STOP AR */

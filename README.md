@@ -6,8 +6,9 @@
 
 Virtual race gates drawn into the live feed of a **DJI Goggles 3** and flown through with a real
 **DJI Avata 2**. The gates are anchored to GPS positions, so they stay in place in the sky while you fly
-around them. There's a lap timer, a ghost of your best lap and an optional centipede to hunt down. The AR
-is drawn into the goggles' own display, so it is also in the goggles' DVR recording.
+around them. There's an AR Home Point (preserving DJI's home marker while G3AR owns plane 6), a lap timer,
+a ghost of your best lap and an optional centipede to hunt down. The AR is drawn into the goggles' own
+display, so it is also in the goggles' DVR recording.
 
 An Android app, **G3AR**, roots the goggles over USB, pushes the goggles-side program, starts it and
 gives you buttons, a spotter map and a live view of what the pilot sees.
@@ -17,12 +18,13 @@ gives you buttons, a spotter map and a live view of what the pilot sees.
 > at your own risk. Fly where it is legal, keep line of sight or a spotter, and stay under your local
 > height limit.
 
-## Ready-built: G3AR Pro at g3ar.app
+## Ready-built: G3AR Pro & plugins at g3ar.app
 
-This repo is the free, open-source version of G3AR, to build yourself (MIT). For a ready-built, signed app,
-see **[g3ar.app](https://g3ar.app)**: **G3AR Pro** is the supported version on a newer, faster engine, with
-gates, the lap timer, the centipede and Remote ID (drones nearby, from their broadcasts), and it runs signed
-add-ons. The same site sells two FPV drone games, Kill Chain: FPV and Asymmetric: FPV. This repo stays free.
+This repo is the free, open-source version of G3AR, to build yourself (MIT). For a ready-built, signed app
+and plugins, see **[g3ar.app](https://g3ar.app)**: **G3AR Pro** runs on a newer, faster engine with
+gates, the lap timer, the centipede and Remote ID (drones nearby, from their broadcasts), and additional
+signed plugins / add-ons are available there. The same site also sells two FPV drone games, Kill Chain: FPV
+and Asymmetric: FPV. This repo stays free.
 
 ## What you need
 

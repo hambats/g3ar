@@ -33,7 +33,7 @@ sh g3ar.sh [seconds] [f_px_per_rad] [delay_ms]   # default 120 s, f = 814 px/rad
 sh g3ar.sh drop [metres] [size_m]                 # drop a gate (no distance = where the drone is)
 sh g3ar.sh undo | clear | size [m|+|-]            # undo last gate, clear all, or change default gate size
 sh g3ar.sh bugs [on|off] | race                   # toggle the centipede, or reset the lap
-sh g3ar.sh horizon [on|off] | beeps [on|off]      # toggle horizon line or chirps
+sh g3ar.sh home [on|off|set] | horizon | beeps    # toggle AR Home Point (or set here), horizon, chirps
 sh g3ar.sh extend [secs] | menu [open|close] | stop
 ```
 
@@ -47,6 +47,7 @@ ends with two beeps when DJI's normal screen is back. Log: `/data/local/tmp/g3ar
 | `G3AR_BENCH=1` | Indoors (no GPS): the drone stands at a made-up origin; gates go to `bench_course.txt` |
 | `G3AR_TEST=1` + `G3AR_NOHOOK=1` | Shows a test card and leaves `dji_glasses` alone (no telemetry) |
 | `G3AR_BEEPS=0` | Starts with pass, drop and lap chirps muted (can be toggled in the menu) |
+| `G3AR_HOME=0` | Starts with the AR Home Point hidden (can be toggled in the menu) |
 | `G3AR_HORIZON=0` | Starts with the horizon line hidden (can be toggled in the menu) |
 | `G3AR_KEYS=0` | Disables the goggles 5-way button reader |
 | `G3AR_KEYMAP=...` | Overrides evdev keycodes (`up=103,down=108,left=106,right=105,ok=28,back=158`) |
@@ -80,8 +81,8 @@ a 24-byte little-endian header:
 | cmd_set/id | From | Rate | What |
 |---|---|---|---|
 | 03/43 | FC (`000e0000`) | 10 Hz | OSD general: lon, lat (double, rad), height (int16, 0.1 m above take-off), vgx/vgy/vgz (int16, 0.1 m/s), pitch/roll/yaw (int16, 0.1 deg) |
+| 03/44 | FC (`000e0000`) | 2 Hz | OSD home: home point lon, lat (double, rad) for the AR Home Point |
 | 04/05 | gimbal (`00040000`) | 10 Hz | unit quaternion w,x,y,z (4 floats at payload offset 24) |
-| 03/44 | FC | 2 Hz | home point and more position (not decoded) |
 | 0a/03 | `000e0000` | 20 Hz | unknown, 4 bytes |
 
 RC button frames (`06/05`) are deliberately not hooked; in-goggles control uses the Goggles 3's own 5-way joystick instead.
@@ -121,6 +122,11 @@ cleared DJI's HUD about 10 s in. `tools/hud_check.sh` counts HUD pixels on plane
 
 ### Game
 
+- **AR Home Point:** because G3AR stops `dji_arhome` to take display plane 6, G3AR renders its own 3D
+  AR Home Point by default: a 1.5 m cyan landing-pad ring at take-off elevation, a floating `H` beacon
+  with distance, and a compact off-screen `H` pointer when more than 15 m away. It reads the FC's live
+  home point (`03/44`, sanity-checked within 5 km of take-off) and automatically falls back to the first
+  GPS fix (`home set` overrides it manually; `AR HOME` in the 5-way menu or `G3AR_HOME=0` toggles it).
 - **Course:** `course.txt` holds up to 32 gates, one per line: `lat lon height heading [size]` (radians,
   metres above take-off). Default drop size is 4 m and can be cycled through 4 / 6 / 8 / 10 m (`size`
   command or 5-way menu). Saved settings live in `course.txt.cfg`. Both files survive restarts.
@@ -133,8 +139,8 @@ cleared DJI's HUD about 10 s in. `tools/hud_check.sh` counts HUD pixels on plane
   or `back` switches to long-press open). While closed, no device is grabbed so DJI keeps normal buttons.
   While open, `EVIOCGRAB` keeps presses inside G3AR (Up/Down move, Left/Right change values, OK runs,
   Back closes), and the menu auto-closes after 10 s idle or on exit/crash. Actions: Drop HERE, Drop 15 m,
-  Undo gate, Gate size, Bugs on/off, Reset lap, Clear gates (confirm), Horizon on/off, Beeps on/off,
-  Extend +5 m, Stop AR (confirm), Exit.
+  Undo gate, Gate size, Bugs on/off, Reset lap, Clear gates (confirm), AR Home on/off, Horizon on/off,
+  Beeps on/off, Extend +5 m, Stop AR (confirm), Exit.
 - **Passes and laps:** a pass means crossing a gate's plane inside the square plus 1.5 m, in order. Gate 1
   starts the lap, and going back through gate 1 after the others ends it. Each gate chirps; a lap ends with
   two chirps, a best lap with three. The best lap and its path go to `course.txt.best`.
