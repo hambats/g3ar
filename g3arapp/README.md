@@ -23,12 +23,15 @@ The other buttons control the running g3ar:
 
 | Button | What |
 |---|---|
-| Stop AR | Stops g3ar; `g3ar.sh` puts DJI's services back (two beeps) |
-| Drop HERE / Drop 15 m | Drops a gate where the drone is, or 15 m ahead of the camera |
-| Clear gates | Removes every gate |
-| Bugs! | Starts the centipede |
+| Stop AR | Tap twice within 3 s to confirm; stops g3ar and `g3ar.sh` puts DJI's services back (two beeps) |
+| Drop HERE / Drop 15 m | Drops a gate where the drone is, or 15 m ahead of the camera, at the current gate size |
+| Undo | Removes only the last dropped gate |
+| Size 4m | Cycles the gate size for new drops (4 / 6 / 8 / 10 m), synced with the goggles |
+| Clear gates | Tap twice within 3 s to confirm; removes every gate |
+| Bugs! | Toggles the centipede on or off |
 | Reset lap | Starts the lap timing over |
-| Log | Shows the last lines of `g3ar.log` |
+| Menu | Opens or closes the goggles' 5-way menu |
+| Log | Toggles the app's connection and command log |
 
 The **spotter map** shows a top-down view of the gates, the drone and the bugs. It updates twice a second
 while the app is in front. The app lets go of the goggles' adb when it goes to the background.

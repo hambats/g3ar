@@ -23,11 +23,12 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 
 /**
- * G3AR: AR sky gates over the DJI Goggles 3's live feed, run from the Thor's main screen (one screen;
- * the Thor's second screen is left alone). "Start AR" roots the goggles if they are stock, sets SELinux
- * permissive (verified kernels only), pushes g3ar from this APK and starts it. Buttons talk to the
- * running g3ar; the map shows the course, the drone and the bugs from the goggles' status.txt.
- * No USB auto-launch filter on purpose: the goggles' attach stays with whatever app the pilot opens.
+ * G3AR: AR sky gates over the DJI Goggles 3's live feed, run from an Android device over USB (on a
+ * two-screen device, live view runs on the second screen). "Start AR" roots the goggles if they are
+ * stock, sets SELinux permissive (verified kernels only), pushes g3ar from this APK and starts it.
+ * Buttons talk to the running g3ar; the map shows the course, the drone and the bugs from the goggles'
+ * status.txt. No USB auto-launch filter on purpose: attaching the goggles stays with whatever app the
+ * pilot opens.
  */
 public class MainActivity extends Activity {
     static final String TAG = "G3AR";
@@ -37,6 +38,7 @@ public class MainActivity extends Activity {
     private UsbManager usb;
     private final Handler ui = new Handler(Looper.getMainLooper());
     private TextView state, logView;
+    private Button sizeBtn, bugsBtn, menuBtn;
     private SpotterView map;
     private volatile boolean alive, busy, startAfterPermission;
     private volatile String lastLog = "";
@@ -74,29 +76,41 @@ public class MainActivity extends Activity {
         state.setText("G3AR");
         col.addView(state);
 
+        String g = Goggles.DIR + "/g3ar cmd ";
         LinearLayout top = new LinearLayout(this);
-        top.addView(button("Start AR", Color.rgb(0, 140, 60), v -> startAr()), new LinearLayout.LayoutParams(0, 170, 2f));
-        top.addView(button("Stop AR", Color.rgb(170, 40, 40), v -> run("kill $(pidof g3ar) 2>/dev/null; echo stop sent")),
-                new LinearLayout.LayoutParams(0, 170, 1f));
+        top.addView(button("Start AR", Color.rgb(0, 140, 60), v -> startAr()), new LinearLayout.LayoutParams(0, 140, 2f));
+        Button stopBtn = button("Stop AR", Color.rgb(170, 40, 40), null);
+        wireConfirm(stopBtn, "Stop AR", Color.rgb(170, 40, 40), "Confirm Stop?",
+                () -> run(g + "stop || kill $(pidof g3ar) 2>/dev/null; echo stop sent"));
+        top.addView(stopBtn, new LinearLayout.LayoutParams(0, 140, 1f));
         col.addView(top);
 
-        String g = Goggles.DIR + "/g3ar cmd ";
-        String[][] cmds = {{"Drop HERE", g + "drop 0"}, {"Drop 15 m", g + "drop 15"}, {"Clear gates", g + "clear"},
-                {"Bugs!", g + "bugs"}, {"Reset lap", g + "race"}};
-        LinearLayout row = new LinearLayout(this);
-        for (String[] c : cmds) {
-            final String cmd = c[1];
-            row.addView(button(c[0], Color.rgb(40, 60, 80), v -> run(cmd)), new LinearLayout.LayoutParams(0, 150, 1f));
-        }
-        // Thor: live view goes on its second screen by itself. One screen: a button swaps map and live view.
+        LinearLayout row1 = new LinearLayout(this);
+        row1.addView(button("Drop HERE", Color.rgb(40, 60, 80), v -> run(g + "drop 0")), new LinearLayout.LayoutParams(0, 120, 1f));
+        row1.addView(button("Drop 15 m", Color.rgb(40, 60, 80), v -> run(g + "drop 15")), new LinearLayout.LayoutParams(0, 120, 1f));
+        row1.addView(button("Undo", Color.rgb(40, 60, 80), v -> run(g + "undo")), new LinearLayout.LayoutParams(0, 120, 0.8f));
+        sizeBtn = button("Size 4m", Color.rgb(40, 60, 80), v -> run(g + "size +"));
+        row1.addView(sizeBtn, new LinearLayout.LayoutParams(0, 120, 0.9f));
+        Button clearBtn = button("Clear gates", Color.rgb(85, 50, 50), null);
+        wireConfirm(clearBtn, "Clear gates", Color.rgb(85, 50, 50), "Confirm Clear?", () -> run(g + "clear"));
+        row1.addView(clearBtn, new LinearLayout.LayoutParams(0, 120, 1f));
+        col.addView(row1);
+
+        LinearLayout row2 = new LinearLayout(this);
+        bugsBtn = button("Bugs!", Color.rgb(40, 60, 80), v -> run(g + "bugs"));
+        row2.addView(bugsBtn, new LinearLayout.LayoutParams(0, 120, 1f));
+        row2.addView(button("Reset lap", Color.rgb(40, 60, 80), v -> run(g + "race")), new LinearLayout.LayoutParams(0, 120, 1f));
+        menuBtn = button("Menu", Color.rgb(40, 75, 65), v -> run(g + "menu toggle"));
+        row2.addView(menuBtn, new LinearLayout.LayoutParams(0, 120, 0.9f));
+        // Two-screen device: live view goes on the second screen automatically. One screen: button swaps map/live view.
         android.hardware.display.DisplayManager dm = (android.hardware.display.DisplayManager) getSystemService(DISPLAY_SERVICE);
         android.view.Display[] pres = dm.getDisplays(android.hardware.display.DisplayManager.DISPLAY_CATEGORY_PRESENTATION);
         secondScreen = pres.length > 0 ? pres[0] : null;
         if (secondScreen == null)
-            row.addView(button("Live view", Color.rgb(90, 60, 120), v -> toggleLiveHere()), new LinearLayout.LayoutParams(0, 150, 1f));
+            row2.addView(button("Live view", Color.rgb(90, 60, 120), v -> toggleLiveHere()), new LinearLayout.LayoutParams(0, 120, 1f));
         Button logB = button("Log", Color.rgb(40, 40, 40), v -> toggleLog());
-        row.addView(logB, new LinearLayout.LayoutParams(0, 150, 0.6f));
-        col.addView(row);
+        row2.addView(logB, new LinearLayout.LayoutParams(0, 120, 0.7f));
+        col.addView(row2);
 
         FrameLayout body = new FrameLayout(this);
         map = new SpotterView(this);
@@ -124,14 +138,43 @@ public class MainActivity extends Activity {
     private Button button(String text, int color, View.OnClickListener l) {
         Button b = new Button(this);
         b.setText(text);
-        b.setTextSize(18);
+        b.setTextSize(16);
         b.setAllCaps(false);
         b.setTextColor(Color.WHITE);
         b.setBackgroundColor(color);
-        b.setOnClickListener(l);
-        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, 150, 1f);
+        if (l != null) b.setOnClickListener(l);
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, 120, 1f);
         b.setLayoutParams(p);
         return b;
+    }
+
+    /** Require a second tap within 3 s before running a destructive or mid-flight action. */
+    private void wireConfirm(Button b, String idleText, int idleColor, String confirmText, Runnable action) {
+        final boolean[] armed = {false};
+        final int[] gen = {0};
+        b.setOnClickListener(v -> {
+            if (usbState() != Usb.ADB) { log("goggles not ready (not rooted or not connected)"); return; }
+            if (!armed[0]) {
+                armed[0] = true;
+                final int myGen = ++gen[0];
+                b.setText(confirmText);
+                b.setBackgroundColor(Color.rgb(210, 110, 0));
+                log("Tap again within 3 s to confirm: " + idleText);
+                ui.postDelayed(() -> {
+                    if (gen[0] == myGen && armed[0]) {
+                        armed[0] = false;
+                        b.setText(idleText);
+                        b.setBackgroundColor(idleColor);
+                    }
+                }, 3000);
+            } else {
+                armed[0] = false;
+                gen[0]++;
+                b.setText(idleText);
+                b.setBackgroundColor(idleColor);
+                action.run();
+            }
+        });
     }
 
     @Override protected void onResume() {
@@ -279,8 +322,10 @@ public class MainActivity extends Activity {
         while (alive) {
             String line, status = "";
             int color = Color.WHITE;
+            int gateSize = 0, remSec = -1;
+            boolean bugsOn = false, menuOpen = false;
             switch (usbState()) {
-                case NONE: line = "Goggles not found: plug them into the Thor and turn them on"; color = Color.LTGRAY; break;
+                case NONE: line = "Goggles not found: plug them in and turn them on"; color = Color.LTGRAY; break;
                 case NO_PERMISSION: line = "Goggles found: tap Start AR (allow USB access)"; break;
                 case STOCK: line = "Goggles in stock mode: Start AR roots them first"; break;
                 default:
@@ -290,17 +335,42 @@ public class MainActivity extends Activity {
                         String[] parts = out.split("\n", 3);
                         boolean running = parts[0].trim().equals("RUN");
                         status = parts.length > 2 ? parts[2] : "";
-                        if (running) { line = "AR running"; color = Color.rgb(0, 255, 100); }
-                        else line = "Goggles rooted" + ("0".equals(parts.length > 1 ? parts[1].trim() : "") ? ", SELinux permissive" : "")
-                                + ": AR stopped";
+                        for (String sl : status.split("\n")) {
+                            String[] f = sl.trim().split("\\s+");
+                            try {
+                                if ("C".equals(f[0]) && f.length >= 6) {
+                                    gateSize = Math.round(Float.parseFloat(f[1]));
+                                    remSec = Math.round(Float.parseFloat(f[4]));
+                                    menuOpen = !"0".equals(f[5]);
+                                } else if ("L".equals(f[0]) && f.length >= 6) {
+                                    bugsOn = Integer.parseInt(f[5]) >= 0;
+                                }
+                            } catch (RuntimeException ignored) { }
+                        }
+                        if (running) {
+                            line = remSec >= 0 ? String.format("AR running (%d:%02d left)", remSec / 60, remSec % 60) : "AR running";
+                            color = remSec >= 0 && remSec <= 60 ? Color.rgb(255, 210, 64) : Color.rgb(0, 255, 100);
+                        } else {
+                            line = "Goggles rooted" + ("0".equals(parts.length > 1 ? parts[1].trim() : "") ? ", SELinux permissive" : "")
+                                    + ": AR stopped";
+                        }
                     } catch (Exception e) {
                         line = "Goggles: " + e.getMessage();
                     }
             }
             if (busy) { line = "Working: " + lastLog; color = Color.YELLOW; }
             final String l = line;
-            final int c = color;
-            ui.post(() -> { state.setText(l); state.setTextColor(c); });
+            final int c = color, gs = gateSize;
+            final boolean bo = bugsOn, mo = menuOpen;
+            ui.post(() -> {
+                state.setText(l);
+                state.setTextColor(c);
+                if (gs > 0) sizeBtn.setText("Size " + gs + "m");
+                bugsBtn.setText(bo ? "Bugs ON" : "Bugs!");
+                bugsBtn.setBackgroundColor(bo ? Color.rgb(180, 95, 20) : Color.rgb(40, 60, 80));
+                menuBtn.setText(mo ? "Menu ON" : "Menu");
+                menuBtn.setBackgroundColor(mo ? Color.rgb(20, 120, 65) : Color.rgb(40, 75, 65));
+            });
             map.setStatus(status, status.trim().isEmpty() ? "AR is not running" : "");
             try { Thread.sleep(500); } catch (InterruptedException ignored) { }
         }
@@ -360,7 +430,7 @@ public class MainActivity extends Activity {
         startAfterPermission = thenStart;
         Intent pi = new Intent(ACTION_PERM).setPackage(getPackageName());
         usb.requestPermission(d, PendingIntent.getBroadcast(this, 0, pi, PendingIntent.FLAG_MUTABLE));
-        log("Allow USB access on the Thor's dialog");
+        log("Allow USB access in the system dialog");
     }
 
     private void run(String cmd) {

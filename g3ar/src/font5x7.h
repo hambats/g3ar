@@ -1,4 +1,4 @@
-/* 5x7 bitmap font: rows top to bottom, bit 4 = leftmost column. Digits, A-Z and : . - + / */
+/* 5x7 bitmap font: rows top to bottom, bit 4 = leftmost column. Digits, A-Z and : . - + / < > ! */
 #pragma once
 static const unsigned char FONT_DIG[10][7] = {
     {0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E}, {0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E},
@@ -27,6 +27,9 @@ static const unsigned char FONT_DOT[7] = {0, 0, 0, 0, 0, 0x0C, 0x0C};
 static const unsigned char FONT_MINUS[7] = {0, 0, 0, 0x1F, 0, 0, 0};
 static const unsigned char FONT_PLUS[7] = {0, 0x04, 0x04, 0x1F, 0x04, 0x04, 0};
 static const unsigned char FONT_SLASH[7] = {0, 0x01, 0x02, 0x04, 0x08, 0x10, 0};
+static const unsigned char FONT_LT[7] = {0x02, 0x04, 0x08, 0x10, 0x08, 0x04, 0x02};
+static const unsigned char FONT_GT[7] = {0x08, 0x04, 0x02, 0x01, 0x02, 0x04, 0x08};
+static const unsigned char FONT_BANG[7] = {0x04, 0x04, 0x04, 0x04, 0x04, 0x00, 0x04};
 
 static const unsigned char *font_glyph(char c) {
     if (c >= '0' && c <= '9') return FONT_DIG[c - '0'];
@@ -38,6 +41,9 @@ static const unsigned char *font_glyph(char c) {
     case '-': return FONT_MINUS;
     case '+': return FONT_PLUS;
     case '/': return FONT_SLASH;
+    case '<': return FONT_LT;
+    case '>': return FONT_GT;
+    case '!': return FONT_BANG;
     }
     return 0; /* space and anything else: blank */
 }

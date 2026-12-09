@@ -3,24 +3,32 @@
  * video and DJI's UI). The logic and drawing live in g3ar_core.c; this file is the goggles side.
  *
  *   g3ar [seconds] [f_px_per_rad] [delay_ms]     run (g3ar.sh does the DJI service handling)
- *   g3ar cmd drop [metres_ahead]                  drop a gate (default: where the drone is)
+ *   g3ar cmd drop [metres_ahead] [size_m]         drop a gate (default: where the drone is)
+ *   g3ar cmd undo                                 remove the last dropped gate
  *   g3ar cmd clear                                remove every gate
- *   g3ar cmd bugs                                 spawn the centipede ahead
+ *   g3ar cmd size [m|+|-]                         set or cycle default gate size (4/6/8/10 m)
+ *   g3ar cmd bugs [on|off]                        toggle, spawn or clear the centipede
  *   g3ar cmd race                                 reset the lap (keeps the best)
+ *   g3ar cmd horizon [on|off]                     toggle the horizon line
+ *   g3ar cmd beeps [on|off]                       toggle pass/lap/drop chirps
+ *   g3ar cmd extend [secs]                        add session time (default 300 s)
+ *   g3ar cmd stop                                 exit AR cleanly and restore DJI's services
+ *   g3ar cmd menu [open|close|toggle]             open or close the goggles 5-way menu
  *
  * Telemetry arrives from g3arhook.so (inside dji_glasses) on the abstract socket "\0g3ar":
  *   04/05 gimbal quaternion, body-to-NED, w x y z floats at payload +24 (10 Hz): the camera's real
  *         pointing (its pitch is the gimbal's, its roll follows the body), yaw with an arbitrary zero
  *   03/43 FC OSD general (10 Hz): lon, lat (double, rad), height (int16, 0.1 m above take-off),
  *         vgx vgy vgz (int16, 0.1 m/s), pitch roll yaw (int16, 0.1 deg, yaw = compass heading)
- *   06/05 FPV Remote 3 buttons: byte 12 bit 7 while start/stop is held; a short press drops a gate
- *         where the drone is (read from what dji_glasses receives; the RC-to-drone path is untouched)
  *
+ * The goggles' 5-way joystick and Back button drive an in-goggles menu (g3ar_keys.c): push Left to
+ * open (grabbed via EVIOCGRAB only while open; DJI keeps normal controls whenever the menu is closed).
  * Every run records its telemetry to flights/<date>-<time>.g3r (metres from the first fix, never
  * coordinates), so tools/g3ar_replay can play the flight back on the PC. A status file (status.txt,
  * twice a second) feeds the spotter map in the G3AR app.
  * Env: G3AR_BENCH=1 (indoors: made-up origin, bench_course.txt), G3AR_AUTODROP=<m>, G3AR_POSFILTER=0,
- * G3AR_BEEPS=0 (no pass beeps), G3AR_COURSE=<file>.
+ * G3AR_BEEPS=0 (mute chirps), G3AR_HORIZON=0 (hide horizon), G3AR_KEYS=0 (disable 5-way reader),
+ * G3AR_KEYMAP="up=...,down=...,left=...,right=...,ok=...,back=...", G3AR_COURSE=<file>.
  * Safety: never touches display port 7 and never stops a DJI service.
  */
 #include <errno.h>
@@ -38,6 +46,7 @@
 
 #include "g3hal.h"  /* copy of g3view/src/g3hal.h */
 #include "g3ar_core.h"
+#include "g3ar_keys.h"
 
 #define NBUF 3
 #define DIR "/data/local/tmp/g3ar"
@@ -101,8 +110,6 @@ static void tele_poll(int s) {
             if (m < 0.9f || m > 1.1f) continue;
             for (int i = 0; i < 4; i++) q[i] /= m;
             core_gimbal(t, q);
-        } else if (set == 6 && id == 5 && len >= 13 && n >= 24 + 13) {
-            core_button(t, (p[12] & 0x80) != 0);
         } else if (set == 3 && id == 0x43 && len >= 30 && n >= 24 + 30) {
             double lon, lat;
             int16_t v[7];
@@ -148,7 +155,7 @@ int main(int argc, char **argv) {
     int posfilter = !(getenv("G3AR_POSFILTER") && !atoi(getenv("G3AR_POSFILTER")));
     const char *course = getenv("G3AR_COURSE") ? getenv("G3AR_COURSE")
                        : bench ? DIR "/bench_course.txt" : DIR "/course.txt";
-    if (!(getenv("G3AR_BEEPS") && !atoi(getenv("G3AR_BEEPS")))) core_beep = buzz;
+    core_beep = buzz;
     signal(SIGINT, on_signal);
     signal(SIGTERM, on_signal);
     signal(SIGHUP, on_signal);
@@ -170,6 +177,9 @@ int main(int argc, char **argv) {
     if (g_rec) fprintf(g_rec, "# g3ar flight v1 f %.0f delay %.0f bench %d posfilter %d\n", f, delay * 1000, bench, posfilter);
     g_status_path = DIR "/status.txt";
     core_init(course, bench, posfilter, f, delay);
+    if (getenv("G3AR_BEEPS")) g_beeps_on = atoi(getenv("G3AR_BEEPS")) != 0;
+    if (getenv("G3AR_HORIZON")) g_horizon = atoi(getenv("G3AR_HORIZON")) != 0;
+    keys_init();
 
     duss_hal_obj_handle_t dev = 0;
     duss_disp_instance_handle_t *inst = 0;
@@ -207,10 +217,14 @@ int main(int argc, char **argv) {
     float autodrop = getenv("G3AR_AUTODROP") ? (float)atof(getenv("G3AR_AUTODROP")) : 0;
     double last = t0, last_st = t0;
     int cur = 0, frames = 0;
-    while (!g_stop && now_s() - t0 < secs) {
+    while (!g_stop && !g_quit_req && now_s() - t0 < secs) {
         tele_poll(ts);
         cmd_poll(cs);
         double t = now_s();
+        keys_poll(t, core_cmd);
+        if (g_extend_s > 0) { secs += g_extend_s; g_extend_s = 0; }
+        g_session_rem = secs - (t - t0);
+        keys_grab(core_menu_open());
         if (autodrop > 0 && t - t0 > 5 && g_fc_n > 0) {
             char m[32];
             snprintf(m, sizeof(m), "drop %.0f", autodrop);
@@ -218,6 +232,7 @@ int main(int argc, char **argv) {
             autodrop = 0;
         }
         core_frame(t, px[cur]);
+        keys_grab(core_menu_open());
         duss_hal_mem_sync(G3_FB_MEM_HANDLE(fb[cur]), 0);
         duss_hal_display_push_frame(inst, plane, fb[cur]);
         cur = (cur + 1) % NBUF;
@@ -231,6 +246,7 @@ int main(int argc, char **argv) {
         double spare = 0.0099 - (now_s() - t);
         if (spare > 0) usleep((useconds_t)(spare * 1e6));
     }
+    keys_close();
     memset(px[cur], 0, W * H * 4);
     duss_hal_mem_sync(G3_FB_MEM_HANDLE(fb[cur]), 0);
     duss_hal_display_push_frame(inst, plane, fb[cur]);

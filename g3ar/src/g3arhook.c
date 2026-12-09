@@ -6,7 +6,6 @@
  * copies the frames g3ar uses to the abstract unix datagram socket "\0g3ar", non-blocking, and never
  * changes what dji_glasses receives:
  *   03/43 flight controller OSD general (10 Hz)   04/05 gimbal quaternion (10 Hz)
- *   06/05 FPV Remote 3 buttons (on change; byte 12 = 0x80 while start/stop is held)
  * Runtime only: restarting the dji_glasses service without LD_PRELOAD removes it.
  */
 #include <dlfcn.h>
@@ -26,7 +25,7 @@ static socklen_t g_addrlen;
 static void tap(const uint8_t *b, ssize_t n) {
     if (n < 24 || b[0] != 0x21 || b[1] != 0x12 || b[2] != 0xad || b[3] != 0xde) return;
     uint16_t id = b[16] | b[17] << 8, set = b[18] | b[19] << 8;
-    if (!((set == 3 && id == 0x43) || (set == 4 && id == 5) || (set == 6 && id == 5))) return;
+    if (!((set == 3 && id == 0x43) || (set == 4 && id == 5))) return;
     if (g_sock < 0) {
         g_sock = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
         memset(&g_addr, 0, sizeof(g_addr));

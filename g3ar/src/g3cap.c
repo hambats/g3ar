@@ -1,7 +1,7 @@
 /*
  * g3cap: what the pilot sees in the goggles (display plane 7, the writeback of the composed screen:
  * drone video + DJI's HUD + the AR layer) as a stream of JPEGs on stdout, for G3AR's live view on the
- * Thor.  Each frame: "G3CJ" | u32 LE length | JPEG bytes.
+ * Android device.  Each frame: "G3CJ" | u32 LE length | JPEG bytes.
  *
  *   g3cap [max_fps (15)] [quality (70)] [half (1): 1 = 960x540, 0 = 1920x1080]
  *   G3CAP_SMOOTH=1: average 2x2 when halving (slower) instead of taking every other pixel

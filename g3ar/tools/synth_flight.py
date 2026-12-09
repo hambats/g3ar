@@ -1,8 +1,9 @@
 """Make a synthetic g3ar flight recording (.g3r) to test the core on the PC with g3ar_replay.
 
-Take off, fly a 60 m circle at 10 m, drop three gates with the RC button on lap 1, fly laps 2-4
-(faster each time, so the best lap and its ghost change), then spawn the centipede and hover at its
-loop's centre (crosshair kills) before flying the loop itself (fly-through kills).
+Take off, fly a 60 m circle at 10 m, drop three gates using the goggles' 5-way menu on lap 1 (plus a
+stray gate undone through the menu), fly laps 2-4 (faster each time, so the best lap and its ghost
+change), then spawn the centipede and hover at its loop's centre (crosshair kills) before flying the
+loop itself (fly-through kills).
 The gimbal yaw has an arbitrary 40 deg zero and GPS gets 0.4 m of noise, as on the real drone.
 
     python synth_flight.py out.g3r
@@ -38,14 +39,16 @@ def step(n, e, h, hdg):
     emit(vn, ve, vd)
 
 
-def press():  # one short press of start/stop drops a gate
-    lines.append("B %.3f 1" % (t + 0.01))
-    lines.append("B %.3f 0" % (t + 0.15))
+def tap(key, dt=0.02):
+    lines.append("M %.3f key %s 1" % (t + dt, key))
+    lines.append("M %.3f key %s 0" % (t + dt + 0.04, key))
 
 
-def long_hold():  # a hold over 0.8 s must not drop a gate
-    lines.append("B %.3f 1" % (t + 0.01))
-    lines.append("B %.3f 0" % (t + 1.2))
+def menu_drop():  # push 5D left to open menu, then press centre OK on item 0 (DROP HERE)
+    lines.append("M %.3f key left 1" % (t + 0.01))
+    lines.append("M %.3f key left 0" % (t + 0.04))
+    lines.append("M %.3f key ok 1" % (t + 0.06))
+    lines.append("M %.3f key ok 0" % (t + 0.09))
 
 
 def hover(sec, hdg=None):
@@ -79,16 +82,32 @@ def circle_lap(speed, drops=()):
         step(n, e, 10.0, hdg)
         for frac in drops:
             if i == int(frac * steps):
-                press()
+                menu_drop()
 
 
 emit(0, 0, 0)
+lines.append("M %.3f key have up down left right ok back" % (t + 0.01))
 hover(3, 0)
 climb(10, 4)
-circle_lap(6, drops=(0.0, 1 / 3, 2 / 3))  # lap 1: drop gates 1, 2, 3
+# test 5-way menu: open, cycle gate size 4 -> 6 -> 4, drop + undo a stray gate, close
+lines.append("M %.3f key left 1" % (t + 0.01))
+lines.append("M %.3f key left 0" % (t + 0.04))
+hover(0.3)
+tap("down", 0.01)  # DROP 15 M
+tap("down", 0.02)  # UNDO GATE
+tap("down", 0.03)  # GATE SIZE
+tap("right", 0.04)  # 6 M
+tap("left", 0.05)   # back to 4 M
+hover(0.3)
+tap("back", 0.01)   # close menu
+hover(0.3)
+menu_drop()         # drop stray gate
+hover(0.3)
+lines.append("M %.3f undo" % (t + 0.01))  # undo stray gate
+hover(0.3)
+circle_lap(6, drops=(0.0, 1 / 3, 2 / 3))  # lap 1: drop gates 1, 2, 3 via 5-way menu
 for sp in (6, 7.5, 9):                    # laps: 6 m/s, then faster (two new bests)
     circle_lap(sp)
-    long_hold()                           # a long hold each lap: must not drop a gate
 circle_lap(6)                             # one slower lap: not a best
 lines.append("M %.3f race" % (t + 0.01))
 hover(2)

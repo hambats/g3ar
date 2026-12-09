@@ -54,10 +54,11 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--shot"))
             for (char *p = strtok(argv[i + 1], ","); p && nshot < 64; p = strtok(0, ",")) shots[nshot++] = atof(p);
     }
-    static char cpath[400], bpath[420];
+    static char cpath[400], bpath[420], cfgpath[420];
     snprintf(cpath, sizeof(cpath), "%s/%s", out, course ? course : "replay_course.txt");
     snprintf(bpath, sizeof(bpath), "%s.best", cpath);
-    remove(cpath), remove(bpath);
+    snprintf(cfgpath, sizeof(cfgpath), "%s.cfg", cpath);
+    remove(cpath), remove(bpath), remove(cfgpath);
     FILE *in = fopen(argv[1], "r");
     if (!in) { perror(argv[1]); return 1; }
     core_beep = beep_log;
@@ -123,16 +124,13 @@ int main(int argc, char **argv) {
                 v[3] = (int16_t)lrintf(vd * 10), v[4] = (int16_t)lrintf(pitch * 10), v[5] = 0, v[6] = (int16_t)lrintf(hdg * 10);
                 core_fc(te, 0, 0, v);
             }
-        } else if (!strcmp(tag, "B")) {
-            int d;
-            if (sscanf(ev, "B %lf %d", &te, &d) == 2) core_button(te, d);
         } else if (!strcmp(tag, "M")) {
             char m[128];
             if (sscanf(ev, "M %lf %127[^\n]", &te, m) == 2) core_cmd(te, m);
         } else if (!strcmp(tag, "g0")) {
             float n, e, h, hd, sz = 4;
             if (sscanf(ev, "g0 %f %f %f %f %f", &n, &e, &h, &hd, &sz) >= 4) core_add_gate_ned(n, e, h, hd, sz);
-        } /* P L K: results recorded on the goggles, recomputed here */
+        } /* B P L K: legacy button presses and goggles results, ignored/recomputed here */
     }
     printf("replay: %d frames, %.1f s, %d beeps\n", frames, tf, g_beeps);
     fclose(in);

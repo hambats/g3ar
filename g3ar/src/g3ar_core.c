@@ -12,13 +12,16 @@
  * Everything is drawn delay seconds in the past, interpolated between the 10 Hz samples.
  * Camera: equidistant fisheye r = f * theta (814 px/rad held through a pinning test).
  *
- * Course: 4 m square gates in the course file (lat lon rad, height, heading deg); best lap and its
- * ghost path in <course>.best (metres from gate 1, no coordinates). Any change to the gates drops both.
+ * Course: square gates (default 4 m, configurable) in the course file (lat lon rad, height, heading deg,
+ * size m); best lap and its ghost path in <course>.best (metres from gate 1, no coordinates). Any change
+ * to the gates drops both. Settings (gate size, horizon, beeps, menu key) live in <course>.cfg.
  * Race: fly through the gates in order; a pass needs the drone to cross the gate's plane inside the
  * square plus PASS_SLACK (GPS error). Passing gate 1 starts a lap, coming back through gate 1 after
  * the others ends it. Centipede ("bugs"): CP_N segments circling a loop ahead of the drone; a segment
  * dies when the drone flies within CP_HIT of it, or when it is held in the centre crosshair for
  * CP_DWELL seconds. Killing a segment splits the chain, and the rear part turns round.
+ * Menu: driven by the goggles' 5D joystick and Back button via "key" commands (push Left to open,
+ * Up/Down to move, Left/Right to change values, OK to run, Back to close; auto-closes when idle).
  */
 #define _USE_MATH_DEFINES
 #include "g3ar_core.h"
@@ -57,13 +60,18 @@ double g_rec_t0;
 const char *g_status_path;
 void (*core_beep)(int n);
 int g_fc_n, g_gim_n;
+int g_beeps_on = 1;
+int g_horizon = 1;
+double g_session_rem = -1.0;
+double g_extend_s = 0.0;
+int g_quit_req = 0;
 
 static float wrapf(float a) {
     while (a > (float)M_PI) a -= 2 * (float)M_PI;
     while (a < -(float)M_PI) a += 2 * (float)M_PI;
     return a;
 }
-static void beep(int n) { if (core_beep) core_beep(n); }
+static void beep(int n) { if (g_beeps_on && core_beep) core_beep(n); }
 
 /* ---------------- telemetry ---------------- */
 typedef struct { double t; float q[4]; } qsample;
@@ -72,8 +80,6 @@ static qsample g_qs[NS];
 static fsample g_fs[NS];
 static int g_qn, g_qhead, g_fn, g_fhead;
 static int g_have_origin, g_bench, g_posfilter = 1;
-static int g_btn_down, g_btn_drop;
-static double g_btn_t, g_btn_last = -10; /* press start; time of the last button drop */
 static double g_lat0, g_lon0, g_coslat0 = 1;
 static int g_have_off, g_been_air;
 static float g_yaw_off;
@@ -81,6 +87,7 @@ static int g_vchk_n;
 static float g_vchk_sum;
 static float g_f = 814.f;
 static double g_delay = 0.08;
+static int g_warn60, g_warn30;
 
 static void ned(double lat, double lon, float h, float p[3]) {
     p[0] = (float)((lat - g_lat0) * EARTH_R);
@@ -101,16 +108,24 @@ static void quat_mat(const float q[4], float R[3][3]) {
     R[2][0] = 2 * (x * z - w * y);     R[2][1] = 2 * (y * z + w * x);     R[2][2] = 1 - 2 * (x * x + y * y);
 }
 
-/* ---------------- course ---------------- */
+/* ---------------- course & settings ---------------- */
 typedef struct { double lat, lon; float h, hdg, half; } gate_t; /* half: half the side, m */
 static gate_t g_gates[MAXG];
 static int g_ng;
 static const char *g_course;
 static char g_best_path[300];
+static char g_cfg_path[300];
+static int g_cfg_loading;
 static int g_gates_pending; /* course loaded before the origin: write to the recorder once it is known */
+static const float GATE_SIZES[] = {4.0f, 6.0f, 8.0f, 10.0f};
+#define NGATE_SIZES ((int)(sizeof(GATE_SIZES) / sizeof(GATE_SIZES[0])))
+static float g_gate_size = 2.0f * GATE_HALF;
 
 static void race_reset(int forget_best);
 static void rec_gates(void);
+static void cfg_load(void);
+static void cfg_save(void);
+static void core_exec(double t, const char *m);
 
 static void course_load(void) {
     FILE *f = fopen(g_course, "r");
@@ -144,8 +159,12 @@ void core_init(const char *course_path, int bench, int posfilter, float f, doubl
     g_posfilter = posfilter;
     if (f > 0) g_f = f;
     g_delay = delay;
-    snprintf(g_best_path, sizeof(g_best_path), "%s.best", course_path);
-    if (course_path) course_load();
+    if (course_path) {
+        snprintf(g_best_path, sizeof(g_best_path), "%s.best", course_path);
+        snprintf(g_cfg_path, sizeof(g_cfg_path), "%s.cfg", course_path);
+        course_load();
+        cfg_load();
+    }
     g_gates_pending = g_ng > 0;
     race_reset(0);
 }
@@ -169,16 +188,6 @@ void core_gimbal(double t, const float q[4]) {
     if (g_qn < NS) g_qn++;
     g_gim_n++;
     if (g_rec) fprintf(g_rec, "G %.3f %.5f %.5f %.5f %.5f\n", t - g_rec_t0, q[0], q[1], q[2], q[3]);
-}
-
-void core_button(double t, int down) {
-    if (down && !g_btn_down) g_btn_t = t;
-    /* one short press of start/stop drops a gate where the drone is. Never a double tap: in Manual mode
-       a double press of start/stop is DJI's motor start/stop, so g3ar must not train that habit. A press
-       within 1.5 s of the last drop is ignored, so a quick double press drops one gate, not two. */
-    if (!down && g_btn_down && t - g_btn_t < 0.8 && t - g_btn_last > 1.5) g_btn_drop = 1, g_btn_last = t;
-    if (down != g_btn_down && g_rec) fprintf(g_rec, "B %.3f %d\n", t - g_rec_t0, down);
-    g_btn_down = down;
 }
 
 void core_fc(double t, double lat, double lon, const int16_t v[7]) {
@@ -411,30 +420,65 @@ static void race_step(double t) {
 }
 
 /* place a gate `ahead` metres in front of the camera, level, facing away; 1 on success */
-static int drop_gate(double t, float ahead, const char *who) {
-    if (!g_pos_ok || !g_have_origin) { printf("%s drop: no GPS position yet, not dropped\n", who); return 0; }
-    if (g_ng >= MAXG) { printf("%s drop: course full (%d)\n", who, MAXG); return 0; }
+static int drop_gate(double t, float ahead, float size_m, const char *who) {
+    if (!g_pos_ok || !g_have_origin) {
+        printf("%s drop: no GPS position yet, not dropped\n", who);
+        say(t, "NO GPS");
+        return 0;
+    }
+    if (g_ng >= MAXG) {
+        printf("%s drop: course full (%d)\n", who, MAXG);
+        say(t, "COURSE FULL");
+        return 0;
+    }
     float fn = g_R[0][0], fe = g_R[1][0], fl = sqrtf(fn * fn + fe * fe);
-    if (fl < 0.2f) { printf("%s drop: camera points straight up or down, not dropped\n", who); return 0; }
+    if (fl < 0.2f) {
+        printf("%s drop: camera points straight up or down, not dropped\n", who);
+        say(t, "LEVEL CAMERA");
+        return 0;
+    }
     fn /= fl, fe /= fl;
+    float sz = size_m > 1.0f && size_m < 30.0f ? size_m : g_gate_size;
+    float half = sz * 0.5f;
     float h = -g_pos[2];
-    if (h < GATE_HALF) h = GATE_HALF;
-    if (h + GATE_HALF > MAX_TOP_M) { printf("%s drop: gate top would be over %.0f m, not dropped\n", who, MAX_TOP_M); return 0; }
+    if (h < half) h = half;
+    if (h + half > MAX_TOP_M) {
+        printf("%s drop: gate top would be over %.0f m, not dropped\n", who, MAX_TOP_M);
+        say(t, "TOO HIGH");
+        return 0;
+    }
     float c[3] = {g_pos[0] + ahead * fn, g_pos[1] + ahead * fe, -h};
     gate_t g;
     ned_to_ll(c, &g.lat, &g.lon);
     g.h = h;
     g.hdg = atan2f(fe, fn);
-    g.half = GATE_HALF;
+    g.half = half;
     g_gates[g_ng++] = g;
     course_save();
     race_reset(1);
-    printf("%s drop: gate %d, %.0f m ahead, centre %.1f m up, heading %.0f deg\n", who, g_ng, ahead, h,
+    printf("%s drop: gate %d (%.0f m), %.0f m ahead, centre %.1f m up, heading %.0f deg\n", who, g_ng, sz, ahead, h,
            g.hdg * 180 / M_PI);
     char s[32];
-    snprintf(s, sizeof(s), "GATE %d", g_ng);
+    snprintf(s, sizeof(s), "GATE %d  %.0fM", g_ng, sz);
     say(t, s);
+    beep(1);
     return 1;
+}
+
+static void undo_gate(double t) {
+    if (g_ng <= 0) {
+        printf("cmd undo: no gates\n");
+        say(t, "NO GATES");
+        return;
+    }
+    int removed = g_ng--;
+    course_save();
+    race_reset(1);
+    printf("cmd undo: removed gate %d (%d left)\n", removed, g_ng);
+    char s[32];
+    snprintf(s, sizeof(s), "UNDO GATE %d", removed);
+    say(t, s);
+    beep(1);
 }
 
 static void rec_gates(void) {
@@ -463,7 +507,11 @@ static void cp_pos(float s, float p[3]) {
 }
 
 static void cp_spawn(double t) {
-    if (!g_pos_ok) { printf("bugs: no GPS position yet\n"); return; }
+    if (!g_pos_ok) {
+        printf("bugs: no GPS position yet\n");
+        say(t, "NO GPS");
+        return;
+    }
     float fn = g_R[0][0], fe = g_R[1][0], fl = sqrtf(fn * fn + fe * fe);
     if (fl < 0.2f) fn = 1, fe = 0, fl = 1;
     fn /= fl, fe /= fl;
@@ -478,6 +526,13 @@ static void cp_spawn(double t) {
     say(t, "BUGS");
     beep(1);
     if (g_rec) fprintf(g_rec, "K %.3f spawn\n", t - g_rec_t0);
+}
+
+static void cp_clear(double t) {
+    g_cp_on = 0;
+    for (int i = 0; i < CP_N; i++) g_seg[i].alive = 0, g_seg[i].dwell = 0;
+    printf("bugs: off\n");
+    say(t, "BUGS OFF");
 }
 
 static void cp_kill(double t, int i, const char *how) {
@@ -561,6 +616,18 @@ static void cp_step(double t) {
 }
 
 /* ---------------- drawing ---------------- */
+static void rect(int x, int y, int w, int h, uint32_t c) {
+    int x0 = x < 0 ? 0 : x, y0 = y < 0 ? 0 : y;
+    int x1 = x + w > W ? W : x + w, y1 = y + h > H ? H : y + h;
+    for (int yy = y0; yy < y1; yy++)
+        for (int xx = x0; xx < x1; xx++) g_px[yy * W + xx] = c;
+}
+static void box(int x, int y, int w, int h, int b, uint32_t c) {
+    rect(x, y, w, b, c);
+    rect(x, y + h - b, w, b, c);
+    rect(x, y, b, h, c);
+    rect(x + w - b, y, b, h, c);
+}
 static void dot(int x, int y, int th, uint32_t c) {
     for (int j = -th / 2; j <= th / 2; j++) {
         int yy = y + j;
@@ -791,6 +858,312 @@ static void draw_bugs(void) {
     }
 }
 
+/* ---------------- 5-way menu & settings ---------------- */
+enum { K_UP, K_DOWN, K_LEFT, K_RIGHT, K_OK, K_BACK, NKEY };
+static const char *const KEYN[NKEY] = {"up", "down", "left", "right", "ok", "back"};
+
+#define MENU_IDLE_S 10.0 /* auto-close if untouched, so the menu never lingers in flight */
+#define MENU_LONG_S 0.5  /* two-key fallback: hold OK this long to select */
+
+enum {
+    MI_DROP_HERE,
+    MI_DROP_15,
+    MI_UNDO,
+    MI_SIZE,
+    MI_BUGS,
+    MI_RESET_LAP,
+    MI_CLEAR,
+    MI_HORIZON,
+    MI_BEEPS,
+    MI_EXTEND,
+    MI_STOP,
+    MI_EXIT,
+    MI_COUNT
+};
+static const char *const MI_LABEL[MI_COUNT] = {
+    "DROP HERE", "DROP 15 M", "UNDO GATE", "GATE SIZE", "BUGS",       "RESET LAP",
+    "CLEAR GATES", "HORIZON", "BEEPS",     "EXTEND +5M", "STOP AR",   "EXIT MENU",
+};
+
+static int g_menu_open, g_menu_cur, g_menu_conf = -1;
+static double g_menu_conf_t = -99, g_menu_act_t = -99;
+static int g_key_down[NKEY];
+static double g_key_t[NKEY];
+static int g_have_dirs;
+static int g_menukey = K_LEFT; /* left push on Goggles 3 5D: DJI's live view leaves it unused */
+static double g_hold_s = 1.0;
+
+static void cfg_save(void) {
+    if (g_cfg_loading || !g_cfg_path[0]) return;
+    FILE *f = fopen(g_cfg_path, "w");
+    if (!f) return;
+    fprintf(f, "# g3ar settings\n");
+    fprintf(f, "size %.0f\n", g_gate_size);
+    fprintf(f, "horizon %d\n", g_horizon);
+    fprintf(f, "beeps %d\n", g_beeps_on);
+    fprintf(f, "set menukey %s\n", KEYN[g_menukey]);
+    fprintf(f, "set hold %.1f\n", g_hold_s);
+    fclose(f);
+}
+
+static void cfg_load(void) {
+    if (!g_cfg_path[0]) return;
+    FILE *f = fopen(g_cfg_path, "r");
+    if (!f) return;
+    g_cfg_loading = 1;
+    char line[128];
+    while (fgets(line, sizeof(line), f)) {
+        size_t l = strlen(line);
+        while (l && (line[l - 1] == '\n' || line[l - 1] == '\r')) line[--l] = 0;
+        if (!l || line[0] == '#') continue;
+        core_exec(0, line);
+    }
+    g_cfg_loading = 0;
+    g_msg[0] = 0;
+    fclose(f);
+}
+
+static int key_of(const char *s, size_t n) {
+    for (int k = 0; k < NKEY; k++)
+        if (strlen(KEYN[k]) == n && !strncmp(s, KEYN[k], n)) return k;
+    return -1;
+}
+static const char *next_word(const char *s, size_t *n) {
+    while (*s == ' ') s++;
+    *n = 0;
+    while (s[*n] && s[*n] != ' ') (*n)++;
+    return s;
+}
+
+static void menu_open(double t) {
+    g_menu_open = 1, g_menu_cur = 0, g_menu_conf = -1, g_menu_act_t = t;
+}
+static void menu_close(void) {
+    g_menu_open = 0, g_menu_conf = -1;
+}
+
+static int menu_is_value(int idx) {
+    return idx == MI_SIZE || idx == MI_HORIZON || idx == MI_BEEPS;
+}
+static int menu_needs_confirm(int idx) {
+    return idx == MI_CLEAR || idx == MI_STOP;
+}
+
+static void menu_change(double t, int dir) {
+    g_menu_act_t = t;
+    if (g_menu_cur == MI_SIZE) core_exec(t, dir < 0 ? "size -" : "size +");
+    else if (g_menu_cur == MI_HORIZON) core_exec(t, "horizon");
+    else if (g_menu_cur == MI_BEEPS) core_exec(t, "beeps");
+}
+
+static void menu_activate(double t) {
+    g_menu_act_t = t;
+    if (g_menu_cur == MI_EXIT) { menu_close(); return; }
+    if (menu_is_value(g_menu_cur)) { menu_change(t, 1); return; }
+    if (menu_needs_confirm(g_menu_cur) && !(g_menu_conf == g_menu_cur && t - g_menu_conf_t < 3.0)) {
+        g_menu_conf = g_menu_cur, g_menu_conf_t = t;
+        return;
+    }
+    g_menu_conf = -1;
+    switch (g_menu_cur) {
+    case MI_DROP_HERE: core_exec(t, "drop 0"); menu_close(); break;
+    case MI_DROP_15:   core_exec(t, "drop 15"); menu_close(); break;
+    case MI_UNDO:      core_exec(t, "undo"); break;
+    case MI_BUGS:      core_exec(t, "bugs"); menu_close(); break;
+    case MI_RESET_LAP: core_exec(t, "race"); menu_close(); break;
+    case MI_CLEAR:     core_exec(t, "clear"); menu_close(); break;
+    case MI_EXTEND:    core_exec(t, "extend 300"); break;
+    case MI_STOP:      core_exec(t, "stop"); menu_close(); break;
+    default: break;
+    }
+}
+
+static void menu_key(double t, int k, int down) {
+    if (down) {
+        if (g_key_down[k]) return;
+        g_key_down[k] = 1, g_key_t[k] = t;
+        if (k == K_UP || k == K_DOWN || k == K_LEFT || k == K_RIGHT) g_have_dirs = 1;
+        if (!g_menu_open) {
+            if (k == g_menukey && k == K_LEFT) menu_open(t);
+            return;
+        }
+        g_menu_act_t = t;
+        if (g_have_dirs) {
+            if (k == K_UP) { g_menu_cur = (g_menu_cur + MI_COUNT - 1) % MI_COUNT; g_menu_conf = -1; }
+            else if (k == K_DOWN) { g_menu_cur = (g_menu_cur + 1) % MI_COUNT; g_menu_conf = -1; }
+            else if (k == K_LEFT) menu_change(t, -1);
+            else if (k == K_RIGHT) menu_change(t, 1);
+        }
+        return;
+    }
+    if (!g_key_down[k]) return;
+    g_key_down[k] = 0;
+    double held = t - g_key_t[k];
+    if (!g_menu_open) {
+        if (k == g_menukey && k != K_LEFT && held >= g_hold_s) menu_open(t);
+        return;
+    }
+    g_menu_act_t = t;
+    if (k == K_OK) {
+        if (!g_have_dirs && held < MENU_LONG_S) {
+            g_menu_cur = (g_menu_cur + 1) % MI_COUNT;
+            g_menu_conf = -1;
+        } else {
+            menu_activate(t);
+        }
+    } else if (k == K_BACK) {
+        if (g_menu_conf >= 0) g_menu_conf = -1;
+        else menu_close();
+    }
+}
+
+static int menu_cmd(double t, const char *m) {
+    size_t n;
+    const char *w = next_word(m, &n);
+    if (n == 3 && !strncmp(w, "key", 3)) {
+        const char *a = next_word(w + n, &n);
+        if (n == 4 && !strncmp(a, "have", 4)) {
+            int dirs = 0;
+            for (a = next_word(a + n, &n); n; a = next_word(a + n, &n)) {
+                int k = key_of(a, n);
+                dirs |= k == K_UP || k == K_DOWN || k == K_LEFT || k == K_RIGHT;
+            }
+            if (!dirs) g_have_dirs = 0;
+            return 1;
+        }
+        int k = key_of(a, n);
+        const char *v = next_word(a + n, &n);
+        if (k >= 0 && n) menu_key(t, k, atoi(v) != 0);
+        else printf("key ?: %s\n", m);
+        return 1;
+    }
+    if (n == 4 && !strncmp(w, "menu", 4)) {
+        const char *a = next_word(w + n, &n);
+        if (n == 4 && !strncmp(a, "open", 4)) menu_open(t);
+        else if (n == 5 && !strncmp(a, "close", 5)) menu_close();
+        else if (g_menu_open) menu_close();
+        else menu_open(t);
+        return 1;
+    }
+    if (n == 3 && !strncmp(w, "set", 3)) {
+        const char *a = next_word(w + n, &n), *v;
+        size_t vn;
+        v = next_word(a + n, &vn);
+        if (n == 4 && !strncmp(a, "hold", 4) && vn) {
+            double h = atof(v);
+            g_hold_s = h < 0.3 ? 0.3 : h > 5.0 ? 5.0 : h;
+            cfg_save();
+            return 1;
+        }
+        if (n == 7 && !strncmp(a, "menukey", 7) && vn) {
+            int k = key_of(v, vn);
+            if (k == K_LEFT || k == K_OK || k == K_BACK) {
+                g_menukey = k;
+                cfg_save();
+            } else {
+                printf("set menukey ?: left, ok or back\n");
+            }
+            return 1;
+        }
+    }
+    return 0;
+}
+
+int core_menu_open(void) { return g_menu_open; }
+
+static void menu_val(int idx, char *out, size_t n, uint32_t *col) {
+    out[0] = 0;
+    *col = 0xFFC8D8D0u;
+    switch (idx) {
+    case MI_UNDO:
+        if (g_ng > 0) snprintf(out, n, "%d", g_ng);
+        else { snprintf(out, n, "NONE"); *col = 0xFF809088u; }
+        break;
+    case MI_SIZE:
+        snprintf(out, n, "%.0f M", g_gate_size);
+        *col = 0xFFFFFFFFu;
+        break;
+    case MI_BUGS:
+        snprintf(out, n, "%s", g_cp_on ? "ON" : "OFF");
+        *col = g_cp_on ? 0xFFF08020u : 0xFF809088u;
+        break;
+    case MI_HORIZON:
+        snprintf(out, n, "%s", g_horizon ? "ON" : "OFF");
+        *col = g_horizon ? 0xFF40FF80u : 0xFF809088u;
+        break;
+    case MI_BEEPS:
+        snprintf(out, n, "%s", g_beeps_on ? "ON" : "OFF");
+        *col = g_beeps_on ? 0xFF40FF80u : 0xFF809088u;
+        break;
+    case MI_EXTEND:
+        if (g_session_rem >= 0) {
+            int rem = (int)g_session_rem;
+            if (rem < 0) rem = 0;
+            snprintf(out, n, "%d:%02d", rem / 60, rem % 60);
+            *col = rem <= 60 ? 0xFFFFD040u : 0xFFC8D8D0u;
+        }
+        break;
+    default:
+        break;
+    }
+}
+
+static void menu_draw(double t) {
+    if (!g_menu_open) {
+        if (g_menukey != K_LEFT && g_key_down[g_menukey] && t - g_key_t[g_menukey] >= 0.25) {
+            double u = (t - g_key_t[g_menukey]) / g_hold_s;
+            if (u > 1.0) u = 1.0;
+            int full = u >= 1.0;
+            int bw = 260, bh = 18, bx = W / 2 - bw / 2, by = H - 200;
+            rect(bx - 4, by - 4, bw + 8, bh + 8, 0xB0000000u);
+            rect(bx, by, (int)(bw * u), bh, full ? 0xFF00FF40u : 0xFFFFFFFFu);
+            const char *lbl = full ? "RELEASE FOR MENU" : "HOLD FOR MENU";
+            text(W / 2 - text_w(3, lbl) / 2, by + 28, 3, full ? 0xFF00FF40u : 0xFFFFFFFFu, lbl);
+        }
+        return;
+    }
+    const int mx = 100, my = 180, mw = 620, rh = 46;
+    /* header */
+    rect(mx, my, mw, 48, 0xD00A1418u);
+    box(mx, my, mw, 48, 2, 0xFF00C040u);
+    text(mx + 22, my + 13, 3, 0xFF00FF40u, "G3AR MENU");
+    if (g_ng > 0) {
+        char gs[24];
+        snprintf(gs, sizeof(gs), "%d GATES", g_ng);
+        text(mx + mw - 22 - text_w(2, gs), my + 17, 2, 0xFFA0B8B0u, gs);
+    }
+    /* rows */
+    int y = my + 56;
+    for (int i = 0; i < MI_COUNT; i++, y += rh) {
+        int sel = i == g_menu_cur;
+        rect(mx, y, mw, 42, sel ? 0xE0144C2Eu : 0xA80A1014u);
+        if (sel) rect(mx, y, 6, 42, 0xFF00FF40u);
+        uint32_t lcol = sel ? 0xFFFFFFFFu : 0xFFC8D8D0u;
+        text(mx + 24, y + 10, 3, lcol, MI_LABEL[i]);
+
+        char raw[32], val[40] = "";
+        uint32_t vcol = lcol;
+        menu_val(i, raw, sizeof(raw), &vcol);
+        if (g_menu_conf == i && t - g_menu_conf_t < 3.0) {
+            snprintf(val, sizeof(val), "PRESS AGAIN");
+            vcol = 0xFFFF9830u;
+        } else if (raw[0]) {
+            if (sel && menu_is_value(i)) {
+                snprintf(val, sizeof(val), "< %s >", raw);
+                vcol = 0xFFFFFFFFu;
+            } else {
+                snprintf(val, sizeof(val), "%s", raw);
+            }
+        }
+        if (val[0]) text(mx + mw - 22 - text_w(3, val), y + 10, 3, vcol, val);
+    }
+    /* footer hint */
+    const char *hint = g_have_dirs ? "UP/DN MOVE  L/R VAL  OK RUN  BACK EXIT"
+                                   : "TAP NEXT  HOLD SELECT  BACK EXIT";
+    rect(mx, y + 4, mw, 34, 0xB80A1014u);
+    text(mx + (mw - text_w(2, hint)) / 2, y + 14, 2, 0xFFB0C4BCu, hint);
+}
+
 static void draw_hud(double t, int next_dist_m) {
     char s[64], a[16], b[16];
     int sc = 4, y = 30;
@@ -815,37 +1188,133 @@ static void draw_hud(double t, int next_dist_m) {
         snprintf(s, sizeof(s), "%d FT", ft);
         text(W - 60 - text_w(4, s), H / 2 + 90, 4, ft > 180 ? 0xFFFF4040u : 0xD0FFFFFFu, s);
     }
+    if (g_session_rem >= 0 && g_session_rem <= 60.0) {
+        int rem = (int)ceil(g_session_rem);
+        if (rem < 0) rem = 0;
+        snprintf(s, sizeof(s), "AR %d:%02d", rem / 60, rem % 60);
+        text(W - 60 - text_w(3, s), H / 2 + 138, 3, rem <= 15 ? 0xFFFF4040u : 0xFFFFD040u, s);
+    }
     if (g_msg[0] && t - g_msg_t < 2.5) text(W / 2 - text_w(7, g_msg) / 2, H / 2 - 220, 7, 0xFFFFFFFFu, g_msg);
 }
 
 /* ---------------- frame ---------------- */
-void core_cmd(double t, const char *m) {
-    if (g_rec) fprintf(g_rec, "M %.3f %s\n", t - g_rec_t0, m);
-    if (!strncmp(m, "clear", 5)) {
+static void step_gate_size(int dir) {
+    int cur = 0;
+    for (int i = 0; i < NGATE_SIZES; i++)
+        if (fabsf(g_gate_size - GATE_SIZES[i]) < fabsf(g_gate_size - GATE_SIZES[cur])) cur = i;
+    g_gate_size = GATE_SIZES[(cur + dir + NGATE_SIZES) % NGATE_SIZES];
+}
+
+static void core_exec(double t, const char *m) {
+    while (*m == ' ') m++;
+    if (menu_cmd(t, m)) return;
+    if (!strncmp(m, "clear", 5) && (!m[5] || m[5] == ' ')) {
         g_ng = 0;
         course_save();
         race_reset(1);
         printf("cmd clear: no gates\n");
         say(t, "CLEARED");
-    } else if (!strncmp(m, "drop", 4)) {
-        drop_gate(t, m[4] ? (float)atof(m + 5) : 0, "cmd");
-    } else if (!strncmp(m, "bugs", 4)) {
-        cp_spawn(t);
-    } else if (!strncmp(m, "race", 4)) {
+    } else if (!strncmp(m, "undo", 4) && (!m[4] || m[4] == ' ')) {
+        undo_gate(t);
+    } else if (!strncmp(m, "drop", 4) && (!m[4] || m[4] == ' ')) {
+        float ahead = 0, sz = 0;
+        int na = sscanf(m + 4, "%f %f", &ahead, &sz);
+        drop_gate(t, na >= 1 ? ahead : 0, na >= 2 ? sz : 0, "cmd");
+    } else if (!strncmp(m, "size", 4) && (!m[4] || m[4] == ' ')) {
+        const char *a = m + 4;
+        while (*a == ' ') a++;
+        if (a[0] == '+') step_gate_size(1);
+        else if (a[0] == '-') step_gate_size(-1);
+        else if (a[0]) {
+            float sz = (float)atof(a);
+            if (sz >= 2.0f && sz <= 20.0f) g_gate_size = sz;
+        } else {
+            step_gate_size(1);
+        }
+        cfg_save();
+        if (!g_cfg_loading) {
+            char s[32];
+            snprintf(s, sizeof(s), "SIZE %.0f M", g_gate_size);
+            printf("cmd size: %.0f m\n", g_gate_size);
+            say(t, s);
+        }
+    } else if (!strncmp(m, "bugs", 4) && (!m[4] || m[4] == ' ')) {
+        const char *a = m + 4;
+        while (*a == ' ') a++;
+        if (!strncmp(a, "off", 3)) cp_clear(t);
+        else if (!strncmp(a, "on", 2)) cp_spawn(t);
+        else if (g_cp_on) cp_clear(t);
+        else cp_spawn(t);
+    } else if (!strncmp(m, "race", 4) && (!m[4] || m[4] == ' ')) {
         race_reset(0);
         printf("cmd race: lap reset\n");
         say(t, "READY");
+    } else if (!strncmp(m, "horizon", 7) && (!m[7] || m[7] == ' ')) {
+        const char *a = m + 7;
+        while (*a == ' ') a++;
+        if (!strncmp(a, "on", 2) || a[0] == '1') g_horizon = 1;
+        else if (!strncmp(a, "off", 3) || a[0] == '0') g_horizon = 0;
+        else g_horizon = !g_horizon;
+        cfg_save();
+        if (!g_cfg_loading) {
+            printf("cmd horizon: %s\n", g_horizon ? "on" : "off");
+            say(t, g_horizon ? "HORIZON ON" : "HORIZON OFF");
+        }
+    } else if (!strncmp(m, "beeps", 5) && (!m[5] || m[5] == ' ')) {
+        const char *a = m + 5;
+        while (*a == ' ') a++;
+        if (!strncmp(a, "on", 2) || a[0] == '1') g_beeps_on = 1;
+        else if (!strncmp(a, "off", 3) || a[0] == '0') g_beeps_on = 0;
+        else g_beeps_on = !g_beeps_on;
+        cfg_save();
+        if (!g_cfg_loading) {
+            printf("cmd beeps: %s\n", g_beeps_on ? "on" : "off");
+            say(t, g_beeps_on ? "BEEPS ON" : "BEEPS OFF");
+        }
+    } else if (!strncmp(m, "extend", 6) && (!m[6] || m[6] == ' ')) {
+        float add = 300.0f;
+        sscanf(m + 6, "%f", &add);
+        if (add < 30.0f) add = 30.0f;
+        if (add > 3600.0f) add = 3600.0f;
+        g_extend_s += add;
+        if (g_session_rem >= 0) {
+            g_session_rem += add;
+            if (g_session_rem > 60.0) g_warn60 = 0;
+            if (g_session_rem > 30.0) g_warn30 = 0;
+        }
+        char s[32];
+        int mins = (int)lrintf(add / 60.0f);
+        if (mins >= 1 && fabsf(add - mins * 60.0f) < 1.0f) snprintf(s, sizeof(s), "AR +%d MIN", mins);
+        else snprintf(s, sizeof(s), "AR +%.0f S", add);
+        printf("cmd extend: +%.0f s\n", add);
+        say(t, s);
+        beep(1);
+    } else if (!strncmp(m, "stop", 4) && (!m[4] || m[4] == ' ')) {
+        g_quit_req = 1;
+        printf("cmd stop: exiting AR\n");
+        say(t, "STOPPING AR");
     } else {
         printf("cmd ?: %s\n", m);
     }
 }
 
+void core_cmd(double t, const char *m) {
+    if (g_rec) fprintf(g_rec, "M %.3f %s\n", t - g_rec_t0, m);
+    core_exec(t, m);
+}
+
 static void indicators(double t) {
-    /* top-left: red = no gimbal data for 1 s, orange = no GPS for 1.5 s */
-    if (!g_qn || t - g_qs[g_qhead].t > 1.0)
-        for (int y = 40; y < 100; y++) for (int x = 40; x < 100; x++) g_px[y * W + x] = 0xFFFF2020u;
-    if (!g_fn || t - g_fs[g_fhead].t > 1.5)
-        for (int y = 40; y < 100; y++) for (int x = 110; x < 170; x++) g_px[y * W + x] = 0xFFFF9000u;
+    /* top-left labeled badges: red = no gimbal data for 1 s, amber = no GPS for 1.5 s */
+    if (!g_qn || t - g_qs[g_qhead].t > 1.0) {
+        rect(40, 34, 146, 40, 0xD8B01818u);
+        box(40, 34, 146, 40, 2, 0xFFFF4040u);
+        text(60, 44, 3, 0xFFFFFFFFu, "NO GIM");
+    }
+    if (!g_fn || t - g_fs[g_fhead].t > 1.5) {
+        rect(200, 34, 146, 40, 0xD8B05800u);
+        box(200, 34, 146, 40, 2, 0xFFFFA020u);
+        text(220, 44, 3, 0xFFFFFFFFu, "NO GPS");
+    }
 }
 
 int g_testpat;
@@ -864,12 +1333,29 @@ static void test_card(double t) {
     float a = (float)fmod(t, 4.0) / 4 * 2 * (float)M_PI;
     disc(W / 2 + (int)(300 * cosf(a)), H / 2 + (int)(300 * sinf(a)), 30, 0xFFFF3030u);
 }
+
+static void session_check(double t) {
+    if (g_session_rem < 0) return;
+    if (g_session_rem > 65.0) g_warn60 = 0;
+    if (g_session_rem > 35.0) g_warn30 = 0;
+    if (g_session_rem <= 60.0 && !g_warn60) { g_warn60 = 1; say(t, "AR 60S LEFT"); beep(1); }
+    if (g_session_rem <= 30.0 && !g_warn30) { g_warn30 = 1; say(t, "AR 30S LEFT"); beep(2); }
+}
+
 void core_frame(double t, uint32_t *px) {
     g_px = px;
     memset(g_px, 0, (size_t)W * H * 4);
     if (g_testpat) { test_card(t); return; }
+    if (g_menu_open && t - g_menu_act_t >= MENU_IDLE_S) menu_close();
+    session_check(t);
     float q[4], Rg[3][3];
-    if (!attitude_at(t - g_delay, q)) { g_pos_ok = 0; indicators(t); return; }
+    if (!attitude_at(t - g_delay, q)) {
+        g_pos_ok = 0;
+        draw_hud(t, -1);
+        indicators(t);
+        menu_draw(t);
+        return;
+    }
     quat_mat(q, Rg);
     float c = cosf(g_yaw_off), s = sinf(g_yaw_off);
     for (int j = 0; j < 3; j++) {
@@ -879,16 +1365,17 @@ void core_frame(double t, uint32_t *px) {
     }
     memcpy(g_prev, g_pos, 12), g_prev_ok = g_pos_ok;
     g_pos_ok = position_at(t - g_delay, g_pos);
-    if (g_btn_drop) { g_btn_drop = 0; drop_gate(t, 0, "button"); } /* gate where the drone is now */
     race_step(t);
     cp_step(t);
 
-    int pu = 0, pv = 0, pok = 0;
-    for (int d = 0; d <= 360; d += 2) { /* horizon */
-        float a = d * (float)M_PI / 180, p[3] = {cosf(a), sinf(a), 0};
-        int u, v, ok = project(p, &u, &v);
-        if (ok && pok) line(pu, pv, u, v, 3, 0x90FFFFFFu);
-        pu = u, pv = v, pok = ok;
+    if (g_horizon) {
+        int pu = 0, pv = 0, pok = 0;
+        for (int d = 0; d <= 360; d += 2) { /* horizon */
+            float a = d * (float)M_PI / 180, p[3] = {cosf(a), sinf(a), 0};
+            int u, v, ok = project(p, &u, &v);
+            if (ok && pok) line(pu, pv, u, v, 3, 0x90FFFFFFu);
+            pu = u, pv = v, pok = ok;
+        }
     }
     int nd = -1;
     if (g_pos_ok) {
@@ -898,6 +1385,7 @@ void core_frame(double t, uint32_t *px) {
     }
     draw_hud(t, nd);
     indicators(t);
+    menu_draw(t);
 }
 
 void core_log(double t, double fps) {
@@ -932,6 +1420,7 @@ void core_status(double t) {
         fprintf(f, "S %.1f %.1f %.1f\n", p[0], p[1], -p[2]);
     }
     fprintf(f, "L %d %.1f %.1f %.1f %d\n", g_laps, g_lap_on ? t - g_lap_t0 : -1.0, g_best, g_last_lap, g_cp_on ? CP_N - g_cp_kills : -1);
+    fprintf(f, "C %.0f %d %d %.0f %d\n", g_gate_size, g_horizon, g_beeps_on, g_session_rem, g_menu_open);
     fclose(f);
 #ifdef _WIN32
     remove(g_status_path); /* Windows rename does not replace */
